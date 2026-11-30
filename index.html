@@ -71,7 +71,8 @@
     선생님이 선택한 활동을 중심으로 세부능력 및 특기사항을 작성합니다.</p>
 
   <div id="setupWarn" class="msg err hidden">config.js 에 Apps Script 웹 앱 URL(SCRIPT_URL)이 설정되지 않았습니다. 선생님께 알려 주세요.</div>
-  <div id="closed" class="msg err hidden">제출이 마감되었습니다.</div>
+  <div id="deadline" class="msg info hidden"></div>
+  <div id="closed" class="msg err hidden">제출이 마감되었습니다. 선택 내용은 확인만 할 수 있습니다.</div>
 
   <!-- 1단계: 본인 확인 -->
   <section id="step1" class="card">
@@ -124,7 +125,8 @@
     </div>
   </section>
 
-  <footer>마감 전까지는 다시 접속해 선택을 수정할 수 있습니다. 마지막 제출 내용이 반영됩니다.</footer>
+  <footer>마감 전까지는 다시 접속해 선택을 수정할 수 있습니다. 마지막 제출 내용이 반영됩니다.<br>
+    마감 시각 이후에는 선택을 바꿀 수 없습니다.</footer>
 </main>
 
 <script src="config.js"></script>
@@ -135,6 +137,8 @@
   const $ = (id) => document.getElementById(id);
   let config = null;
   let student = null;
+  let locked = false;   // 마감 후: 체크·제출 불가 (조회만 가능)
+  let timer = null;
   const state = {}; // subjectKey -> Set of indices
 
   if (C.TITLE) { $('title').textContent = C.TITLE; document.title = C.TITLE; }
@@ -164,10 +168,45 @@
     try {
       const data = await api({ action: 'config' });
       config = data.config;
-      if (!config.open) { show($('closed'), true); }
+      if (!config.open) lock();
+      else if (config.deadline) startCountdown(new Date(config.deadline));
     } catch (e) {
       msg($('idMsg'), '설정을 불러오지 못했습니다: ' + e.message, 'err');
     }
+  }
+
+  function fmtKST(d) {
+    return d.toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric',
+      weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  }
+
+  function startCountdown(dl) {
+    const tick = () => {
+      const left = dl.getTime() - Date.now();
+      if (left <= 0) { clearInterval(timer); show($('deadline'), false); lock(); return; }
+      const d = Math.floor(left / 86400000);
+      const h = Math.floor(left / 3600000) % 24;
+      const m = Math.floor(left / 60000) % 60;
+      const rest = (d ? d + '일 ' : '') + (d || h ? h + '시간 ' : '') + m + '분';
+      msg($('deadline'), '⏰ 제출 마감: ' + fmtKST(dl) + '  (남은 시간 ' + rest + ')', 'info');
+    };
+    tick();
+    timer = setInterval(tick, 30000);
+  }
+
+  /** 마감: 모든 체크박스·입력·제출 버튼 잠금 */
+  function lock() {
+    locked = true;
+    show($('closed'), true);
+    if (config && config.deadline) {
+      $('closed').textContent = '제출이 마감되었습니다 (' + fmtKST(new Date(config.deadline)) +
+        '). 선택 내용은 확인만 할 수 있습니다.';
+    }
+    document.querySelectorAll('#subjects .act input').forEach((cb) => { cb.disabled = true; });
+    document.querySelectorAll('#subjects .act').forEach((lab) => lab.classList.add('disabled'));
+    $('career').disabled = true;
+    $('submitBtn').disabled = true;
+    show($('editBtn'), false);
   }
 
   function renderSubjects(prev) {
@@ -208,7 +247,7 @@
     const full = n >= s.max;
     card.querySelectorAll('.act').forEach((lab) => {
       const cb = lab.querySelector('input');
-      cb.disabled = full && !cb.checked;
+      cb.disabled = locked || (full && !cb.checked);
       lab.classList.toggle('checked', cb.checked);
       lab.classList.toggle('disabled', cb.disabled);
     });
@@ -246,13 +285,16 @@
       $('career').value = data.career || '';
       renderSubjects(data.selections);
       if (data.submitted) {
-        msg($('prevMsg'), data.submitted + '에 제출한 내용이 있습니다. 수정 후 다시 제출하면 새 내용으로 바뀝니다.', 'info');
+        msg($('prevMsg'), data.submitted + '에 제출한 내용' + (!data.open || locked
+          ? '입니다. (마감되어 수정할 수 없습니다)'
+          : '이 있습니다. 수정 후 다시 제출하면 새 내용으로 바뀝니다.'), 'info');
       } else show($('prevMsg'), false);
       msg($('idMsg'), '', 'info');
       show($('step1'), false); show($('step2'), true); show($('step3'), false);
-      $('submitBtn').disabled = !data.open;
-      if (!data.open) msg($('submitMsg'), '제출이 마감되어 수정할 수 없습니다.', 'err');
-      else show($('submitMsg'), false);
+      show($('submitMsg'), false);
+      $('career').disabled = false;
+      $('submitBtn').disabled = false;
+      if (!data.open || locked) lock();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       msg($('idMsg'), err.message, 'err');
@@ -268,6 +310,7 @@
   });
 
   $('submitBtn').addEventListener('click', async () => {
+    if (locked) return msg($('submitMsg'), '제출이 마감되었습니다.', 'err');
     for (const s of config.subjects) {
       const n = state[s.key].size;
       if (n < (s.min || 0)) return msg($('submitMsg'), s.name + ' 활동을 ' + s.min + '개 이상 선택하세요.', 'err');
@@ -294,8 +337,9 @@
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       msg($('submitMsg'), err.message, 'err');
+      if (/마감/.test(err.message)) lock();
     } finally {
-      $('submitBtn').disabled = false;
+      $('submitBtn').disabled = locked;
     }
   });
 

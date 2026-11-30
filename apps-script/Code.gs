@@ -17,7 +17,8 @@ const CONFIG = {
   CLASS_COUNT: 10,          // 반 수 → 1-1 ~ 1-10 탭
   STUDENTS_PER_CLASS: 30,   // 반별 최대 번호 (탭마다 이만큼 행이 만들어짐)
   REQUIRE_ROSTER: true,     // true: 교사가 입력한 명단(이름)과 일치해야 제출 가능
-  OPEN: true,               // false 로 바꾸면 학생 제출 마감
+  OPEN: true,               // false 로 바꾸면 기한과 상관없이 즉시 마감
+  DEADLINE: '2026-12-04T16:00:00+09:00',  // 제출 마감 (한국 시간). 이 시각 이후 제출·수정 불가. 없애려면 ''
   BYTE_LIMIT: 1500,         // 과목별 세특 바이트 한도 (나이스 기준)
   TEACHERS: ['황율예', '이수영', '유자현', '임형택'],  // 협업 교사 (담당 교사 드롭다운)
   PROGRESS: ['미착수', '작성중', '검토요청', '수정필요', '완료'],
@@ -716,9 +717,23 @@ function json(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
+function fmtDeadline() {
+  const d = new Date(CONFIG.DEADLINE);
+  const m = Utilities.formatDate(d, 'Asia/Seoul', 'm');
+  return Utilities.formatDate(d, 'Asia/Seoul', 'M월 d일 H시') + (m !== '0' ? ' ' + m + '분' : '');
+}
+
+/** 지금 제출 가능한지 (OPEN + 마감 시각) */
+function isOpen() {
+  if (!CONFIG.OPEN) return false;
+  if (CONFIG.DEADLINE && Date.now() >= new Date(CONFIG.DEADLINE).getTime()) return false;
+  return true;
+}
+
 function publicConfig() {
   return {
-    open: CONFIG.OPEN,
+    open: isOpen(),
+    deadline: CONFIG.DEADLINE || null,
     grade: CONFIG.GRADE,
     classCount: CONFIG.CLASS_COUNT,
     subjects: CONFIG.SUBJECTS.map(function (s) {
@@ -804,12 +819,15 @@ function lookup(id, name) {
     submitted: submitted ? Utilities.formatDate(new Date(submitted), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm') : null,
     career: values[COL.CAREER - 1] || '',
     selections: submitted ? selections : null,
-    open: CONFIG.OPEN,
+    open: isOpen(),
+    deadline: CONFIG.DEADLINE || null,
   };
 }
 
 function submit(body) {
-  if (!CONFIG.OPEN) throw new Error('제출이 마감되었습니다.');
+  if (!isOpen()) {
+    throw new Error('제출이 마감되었습니다.' + (CONFIG.DEADLINE ? ' (마감: ' + fmtDeadline() + ')' : ''));
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
